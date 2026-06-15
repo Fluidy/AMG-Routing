@@ -1,0 +1,9 @@
+# Windows CPU requirements for AMG-Routing.
+#
+# Recommended:
+#   python -m pip install -r requirements-win-cpu.txt
+
+-r requirements-common.txt
+
+# CPU-only Windows wheel from PyPI.
+torch==2.0.1

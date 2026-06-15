@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "amg-routing-paper-experiments"
+version = "0.1.0"
+description = "Reproducible AMG-Routing paper experiments."
+readme = "README.md"
+requires-python = ">=3.8"
+
+[tool.setuptools.packages.find]
+include = ["amg_routing*"]
+
+[project.scripts]
+amg-paper-generate = "amg_routing.entrypoints:generate"
+amg-paper-train = "amg_routing.entrypoints:train"
+amg-paper-validate = "amg_routing.entrypoints:validate"
+amg-paper-test = "amg_routing.entrypoints:test"
+amg-paper-plot = "amg_routing.entrypoints:plot"
+amg-paper-benchmark = "amg_routing.entrypoints:benchmark"
+amg-paper-watch-training = "amg_routing.entrypoints:watch_training"

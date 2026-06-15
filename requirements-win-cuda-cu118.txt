@@ -1,0 +1,13 @@
+# Windows CUDA 11.8 requirements for AMG-Routing.
+#
+# Recommended:
+#   python -m pip install -r requirements-win-cuda-cu118.txt
+#
+# This matches the CUDA family used by the historical root-level environment,
+# while keeping this file scoped to the current AMG-Routing models.
+
+--extra-index-url https://download.pytorch.org/whl/cu118
+
+-r requirements-common.txt
+
+torch==2.0.1+cu118

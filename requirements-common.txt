@@ -1,0 +1,24 @@
+# Core pip requirements for AMG-Routing.
+#
+# Scope:
+# - no torchvision / torchaudio
+# - no PyTorch Geometric
+# - intended for Python 3.8; Python 3.9/3.10 can also work with these pins
+#
+# Notes:
+# - The reference Windows experiment environment uses conda-forge for
+#   numpy/pandas/scipy/numba/matplotlib and pip for skyfield/torch.
+# - Basemap is intentionally omitted from the current AMG-Routing core
+#   dependency set. It is a historical map-plotting dependency planned for
+#   removal from env.py.
+
+numpy==1.24.4
+pandas==1.5.3
+scipy==1.10.1
+numba==0.57.1
+matplotlib==3.7.3
+skyfield==1.46
+
+# Live training dashboard.
+streamlit>=1.28,<2
+plotly>=5.18,<6

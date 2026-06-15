@@ -1,0 +1,25 @@
+{
+  "results_root": "results",
+  "snapshot_root": "data/snapshots",
+  "default_snapshot": "data/snapshots/sagin_default_1x.npy",
+  "default_lambda": 100,
+  "validation": {
+    "unified_scenarios": ["lambda150", "uav3", "scale3"],
+    "val_start": 4000,
+    "val_end": 4500,
+    "num_val": 100
+  },
+  "scale": {
+    "generalization_scales": [1, 2, 3],
+    "matched_scales": [2, 3],
+    "geometry_norm_scale": "auto"
+  },
+  "density": {
+    "satellite_counts": [1, 2, 3],
+    "uav_counts": [3, 4, 5],
+    "ground_counts": [3, 4, 5]
+  },
+  "channel": {
+    "g2g_fading_default": true
+  }
+}

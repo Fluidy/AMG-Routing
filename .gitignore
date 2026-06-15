@@ -1,0 +1,59 @@
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments and local env files
+.venv/
+venv/
+env/
+.env
+.env.*
+!.env.example
+
+# Build and packaging outputs
+build/
+dist/
+*.egg-info/
+
+# Jupyter and editor state
+.ipynb_checkpoints/
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Local handoff notes
+HANDOVER.md
+paper_figure_layout_alignment_note.md
+paper_experiments/
+
+# Training, evaluation, and experiment artifacts
+results/
+runs/
+outputs/
+wandb/
+mlruns/
+logs/
+*.log
+
+# Model checkpoints and large generated arrays
+checkpoints/
+data/snapshots/
+*.ckpt
+*.pt
+*.pth
+*.onnx
+*.npy
+*.npz
+
+# Temporary files
+tmp/
+temp/
+*.tmp

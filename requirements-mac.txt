@@ -1,0 +1,14 @@
+# macOS requirements for AMG-Routing.
+#
+# Recommended:
+#   python -m pip install -r requirements-mac.txt
+#
+# On Apple Silicon, use a native arm64 Python/Conda environment.
+# For the most reproducible setup, install numpy/pandas/scipy/numba/matplotlib
+# with conda-forge first, then install this pip requirements file.
+# Basemap is intentionally not part of the recommended Mac setup.
+
+-r requirements-common.txt
+
+# PyPI torch provides CPU/MPS-capable macOS wheels.
+torch==2.0.1
