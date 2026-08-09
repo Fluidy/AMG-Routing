@@ -21,6 +21,15 @@ DEFAULT_TRAINING_METRICS = (
     ("average_link_delay", "average_link_delay_sum"),
 )
 
+COMPLETION_AWARE_TRAINING_METRICS = (
+    ("admitted_count", "admitted_count_sum"),
+    ("delivered_count", "delivered_count_sum"),
+    ("unfinished_count", "unfinished_count_sum"),
+    ("completion_rate", "completion_rate_sum"),
+    ("completed_packet_delay_ms", "completed_packet_delay_ms_sum"),
+    ("deadline_capped_delay_ms", "deadline_capped_delay_ms_sum"),
+)
+
 
 def save_training_summaries(results_dir, algorithms=DEFAULT_TRAINING_ALGORITHMS, metrics=DEFAULT_TRAINING_METRICS):
     """Aggregate per-run metric files into one summary file per algorithm.

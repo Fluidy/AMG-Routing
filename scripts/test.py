@@ -73,6 +73,12 @@ def main() -> None:
         help="selected_checkpoints JSON produced by validation; forwarded to ablation evaluation.",
     )
     sub.add_parser("multiseed", add_help=False)
+    p_wide = sub.add_parser("wide-area")
+    p_wide.add_argument(
+        "--selected-checkpoints",
+        default=None,
+        help="selected_checkpoints JSON produced by validation; forwarded to wide-area evaluation.",
+    )
 
     p_scale_gen = sub.add_parser("scale-generalization")
     p_scale_gen.add_argument("--scale", type=int, nargs="+", choices=[1, 2, 3], required=True)
@@ -88,6 +94,18 @@ def main() -> None:
 
     if args.command == "multiseed":
         run_module_with_defaults("amg_routing.evaluation.multiseed", extra)
+        return
+
+    if args.command == "wide-area":
+        module_args = list(extra)
+        append_selected_checkpoint(module_args, args.selected_checkpoints)
+        run_module_with_defaults(
+            "amg_routing.evaluation.wide_area",
+            module_args,
+            ("--results-dir", f"{DEFAULT_RESULTS_ROOT}/test/wide_area_600km"),
+            ("--lambda-rates", 50, 100, 150, 200),
+            ("--force-cpu",),
+        )
         return
 
     if args.command in ("default", "default-cdf"):

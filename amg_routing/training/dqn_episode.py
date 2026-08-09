@@ -262,3 +262,4 @@ def run_dqn_training_episode(
             break
     if log_verbose_steps is not None:
         log_verbose_steps(algorithm, t)
+    logger.record_completion_metrics(env.completion_metrics())

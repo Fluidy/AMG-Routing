@@ -12,13 +12,22 @@ from amg_routing.metric_progress import print_metric_progress
 class Logger:
     """Accumulate per-episode training metrics and save per-run arrays."""
 
-    def __init__(self, name, results_dir, save_every_num, max_step, save_loss=False):
+    def __init__(
+        self,
+        name,
+        results_dir,
+        save_every_num,
+        max_step,
+        save_loss=False,
+        save_completion_metrics=False,
+    ):
         self.packet_size = 2  # KB
         self.save_loss = bool(save_loss)
         self.save_every_num = int(save_every_num)
         self.name = str(name)
         self.dir = str(results_dir)
         self.max_step = int(max_step)
+        self.save_completion_metrics = bool(save_completion_metrics)
 
         self.sum_queue_delay = 0.0
         self.sum_back_delay = 0.0
@@ -40,6 +49,27 @@ class Logger:
         self.return_list = []
         self.packet_loss_list = []
         self.throughput_list = []
+        self.admitted_count_list = []
+        self.delivered_count_list = []
+        self.unfinished_count_list = []
+        self.completion_rate_list = []
+        self.completed_packet_delay_ms_list = []
+        self.deadline_capped_delay_ms_list = []
+
+    def record_completion_metrics(self, metrics):
+        """Append report-only unique-packet episode metrics."""
+        if not self.save_completion_metrics:
+            return
+        self.admitted_count_list.append(int(metrics["admitted_count"]))
+        self.delivered_count_list.append(int(metrics["delivered_count"]))
+        self.unfinished_count_list.append(int(metrics["unfinished_count"]))
+        self.completion_rate_list.append(float(metrics["completion_rate"]))
+        self.completed_packet_delay_ms_list.append(
+            float(metrics["completed_packet_delay_ms"])
+        )
+        self.deadline_capped_delay_ms_list.append(
+            float(metrics["deadline_capped_delay_ms"])
+        )
 
     def add(
         self,
@@ -132,6 +162,19 @@ class Logger:
         np.save(os.path.join(self.dir, "average_queue_delay", self.name + k_str + ".npy"), self.average_queue_delay_list)
         np.save(os.path.join(self.dir, "average_back_delay", self.name + k_str + ".npy"), self.average_back_delay_list)
         np.save(os.path.join(self.dir, "average_link_delay", self.name + k_str + ".npy"), self.average_link_delay_list)
+        if self.save_completion_metrics:
+            np.save(os.path.join(self.dir, "admitted_count", self.name + k_str + ".npy"), self.admitted_count_list)
+            np.save(os.path.join(self.dir, "delivered_count", self.name + k_str + ".npy"), self.delivered_count_list)
+            np.save(os.path.join(self.dir, "unfinished_count", self.name + k_str + ".npy"), self.unfinished_count_list)
+            np.save(os.path.join(self.dir, "completion_rate", self.name + k_str + ".npy"), self.completion_rate_list)
+            np.save(
+                os.path.join(self.dir, "completed_packet_delay_ms", self.name + k_str + ".npy"),
+                self.completed_packet_delay_ms_list,
+            )
+            np.save(
+                os.path.join(self.dir, "deadline_capped_delay_ms", self.name + k_str + ".npy"),
+                self.deadline_capped_delay_ms_list,
+            )
         if self.save_loss:
             np.save(os.path.join(self.dir, "loss", self.name + k_str + ".npy"), self.loss_list)
 

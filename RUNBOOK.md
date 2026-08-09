@@ -284,7 +284,7 @@ The selector uses the risk-aware unified policy by default. Among complete
 Among checkpoints within `best_unified_score * (1 + --score-tolerance)`, choose
 the checkpoint with the highest worst-case tail throughput
 (`worst_throughput_cvar05`, falling back to p05/mean when unavailable). The
-default `--score-tolerance 0.003` keeps checkpoints within 0.3% of the
+default `--score-tolerance 0.03` keeps checkpoints within 3% of the
 best unified score. If no complete checkpoint satisfies the loss constraint, it
 falls back to all complete `status=ok` checkpoints and records the fallback in
 the selected checkpoint JSON.
@@ -295,7 +295,8 @@ python scripts/validate.py unified `
   --output-dir results\validation\unified `
   --algorithms DQN_wo_MAC_randomID AMG_randomID GAT_noPE_wo_MAC_randomID `
   --max-model-id 50 `
-  --num-val 100
+  --num-val 100 `
+  --score-tolerance 0.03
 ```
 
 Default-CDF tests can load the selected public checkpoints directly from the
@@ -339,13 +340,118 @@ Hello-packet jitter sweep:
 python scripts/test.py hello-jitter `
   --results-dir results\test\hello_jitter `
   --selected-checkpoints results\validation\unified\selected_checkpoints_unified.json `
+  --hello-jitters 0 1 2 5 10 100 500 `
   --algorithms ShortestPath DQN_wo_MAC_randomID GAT_noPE_wo_MAC_randomID AMG_randomID
 
 python scripts/plot.py hello-jitter `
   --results-dir results\test\hello_jitter
 ```
 
-## 5. Run 1x Ablations
+The jitter bound is the upper bound of the independent uniform delay applied
+to neighbor fields carried by Hello packets before each routing decision. The
+paper sweep uses `0, 1, 2, 5, 10, 100, 500` ms.
+
+## 5. Run the Wide-Area Experiment
+
+Generate 5001 snapshots with the fixed geometry-stratified 80/10/10 TLE split
+used for wide-area training, validation, and testing:
+
+```powershell
+python scripts/generate.py wide-area `
+  --output data\snapshots\sagin_wide_area_600km_stratified.npy `
+  --validation-tle-epochs 10 `
+  --tle-split-mode geometry_stratified_random `
+  --overwrite
+
+python scripts/analyze.py wide-area-preflight `
+  --snapshot-path data\snapshots\sagin_wide_area_600km_stratified.npy `
+  --results-dir results\wide_area\geometry_preflight_stratified
+```
+
+Train five Monte Carlo models. The first three balanced flows are
+inter-region and start with three packets; the remaining three are
+intra-region and start with two packets:
+
+```powershell
+python scripts/train.py wide-area `
+  --results-dir results\train\wide_area_600km_balanced_coordnorm_v2 `
+  --snapshot-path data\snapshots\sagin_wide_area_600km_stratified.npy `
+  --train-split 4000 `
+  --num-monte-carlo 5 `
+  --pre-train 50 `
+  --anneal 200 `
+  --train 600 `
+  --test 50 `
+  --max-step 300 `
+  --parallel-jobs 5 `
+  --parallel-backend process `
+  --seed 1 `
+  --min-elevation-deg 5 `
+  --geometry-norm-scale 67 `
+  --observation-coordinate-profile wide_area_common_enu `
+  --observation-coordinate-scale-km 600 `
+  --initial-packet-counts 3,3,3,2,2,2 `
+  --balanced-flow `
+  --g2g-fading
+```
+
+Select one checkpoint for each learning-based method on the validation split
+at `lambda=100` packets/s/flow:
+
+```powershell
+python scripts/validate.py wide-area `
+  --model-ids 1 2 3 4 5 `
+  --output-dir results\validation\wide_area_600km_balanced_coordnorm_v2_lambda100 `
+  --train-results-dir results\train\wide_area_600km_balanced_coordnorm_v2 `
+  --snapshot-path data\snapshots\sagin_wide_area_600km_stratified.npy `
+  --lambda-rates 100 `
+  --traffic-seeds-per-epoch 10 `
+  --seed 2025 `
+  --parallel-models 5 `
+  --max-step 2000 `
+  --score-tolerance 0.03 `
+  --observation-coordinate-profile wide_area_common_enu `
+  --observation-coordinate-scale-km 600 `
+  --balanced-flow
+```
+
+Run five test seeds. Each seed evaluates 10 held-out TLE epochs with 10
+traffic seeds per epoch, giving 500 test episodes in total. All methods share
+the same episode plans within each seed:
+
+```powershell
+python scripts/test.py multiseed `
+  --seeds 2026 2027 2028 2029 2030 `
+  --results-dir results\test\wide_area_600km_balanced_coordnorm_v2_lambda100_multiseed `
+  --parallel-seeds 5 `
+  --stop-on-failure `
+  wide-area `
+  --selected-checkpoints results\validation\wide_area_600km_balanced_coordnorm_v2_lambda100\selected_checkpoints_wide_area.json `
+  --snapshot-path data\snapshots\sagin_wide_area_600km_stratified.npy `
+  --split test `
+  --traffic-seeds-per-epoch 10 `
+  --lambda-rates 100 `
+  --balanced-flow `
+  --observation-coordinate-profile wide_area_common_enu `
+  --observation-coordinate-scale-km 600 `
+  --algorithms ShortestPath DQN_wo_MAC_randomID GAT_noPE_wo_MAC_randomID AMG_randomID `
+  --force-cpu
+
+python scripts/plot.py wide-area-cdf `
+  --results-dir results\test\wide_area_600km_balanced_coordnorm_v2_lambda100_multiseed `
+  --output-dir results\figures\wide_area_600km_balanced_coordnorm_v2 `
+  --lambda-rate 100 `
+  --delay-xlim 10 100 `
+  --throughput-xlim 0 4.5
+```
+
+Training, validation, and testing must use the same observation coordinate
+profile and scale. Checkpoint loading rejects a legacy/common-ENU mismatch.
+In addition to the legacy metrics, the wide-area workflow records admitted and
+delivered packet counts, completion rate, unfinished packets, completed-packet
+delay, deadline-capped delay, throughput, and packet-loss rate.
+
+## 6. Run 1x Ablations
 
 Select one checkpoint for each ablation variant from the held-out validation
 split:
@@ -370,7 +476,7 @@ python scripts/plot.py paper-ablation `
   --results-dir results\test\ablation_1x
 ```
 
-## 6. Run MMPP and UAV Mobility Tests
+## 7. Run MMPP and UAV Mobility Tests
 
 MMPP traffic model:
 
@@ -414,7 +520,7 @@ python scripts/plot.py response-lissajous `
   --lissajous-results-dir results\test\uav_lissajous
 ```
 
-## 7. Run Scale Tests
+## 8. Run Scale Tests
 
 Scale generalization uses the selected 1x checkpoint on 2x and 3x topologies:
 
@@ -467,7 +573,7 @@ python scripts/test.py scale-matched `
   --geometry-norm-scale auto
 ```
 
-## 8. Run Node-Density Sweeps
+## 9. Run Node-Density Sweeps
 
 Satellite density:
 
@@ -514,7 +620,7 @@ Current formal sweep values are:
 - UAVs per aerial cube: 2, 4, 8;
 - ground nodes per ground cube: 2, 4, 8.
 
-## 9. Regenerate Paper-Style Figures
+## 10. Regenerate Paper-Style Figures
 
 Run these after the corresponding formal result directories exist. These are the
 publication-style commands; quick-look plots are still the per-experiment
@@ -569,7 +675,7 @@ python scripts\plot.py scale-matched-test `
 layout and omits `Sat-2`; add `--keep-sat-2` only when you intentionally want
 the full, more crowded comparison version.
 
-## 10. Run Inference-Latency Benchmark
+## 11. Run Inference-Latency Benchmark
 
 The complexity benchmark measures routing-decision overhead only. It excludes
 full episode simulation, packet arrivals, environment stepping, and logging.
@@ -592,7 +698,7 @@ python scripts\benchmark.py inference-latency `
   --require-checkpoints
 ```
 
-## 11. Output Schema Check
+## 12. Output Schema Check
 
 Every formal test directory should contain:
 
@@ -601,7 +707,7 @@ Every formal test directory should contain:
 - `plan.json`;
 - `metadata.json`.
 
-## 12. Multi-Seed Support Matrix
+## 13. Multi-Seed Support Matrix
 
 - `default-cdf`: use `test.py multiseed ... default-cdf`.
 - `lambda-sweep`: use `test.py lambda-sweep`; selected checkpoints can be
@@ -616,4 +722,6 @@ Every formal test directory should contain:
   with the desired scale command.
 - `density satellite/uav/ground`: use `test.py multiseed ... density <kind>`.
 - `ablation`: use the built-in `--seeds` argument in `test.py ablation`.
+- `wide-area`: use `test.py multiseed ... wide-area`; paper CDFs use
+  `plot.py wide-area-cdf`.
 

@@ -90,9 +90,33 @@ For the detailed reproduction sequence, see `RUNBOOK.md`.
   topology-only input, synchronous action making, the no-PE GAT readout, and
   the ShortestPath baseline in test plots.
 - `density`: 1x satellite, UAV, or ground-node density sweeps.
+- `wide-area`: three copies of the original 9 km by 9 km regional topology
+  separated by 300 km (600 km overall span), with 3 TLE-driven LEO satellites,
+  a 5-degree elevation mask, bent-pipe forwarding, and no ISLs. This additional
+  scenario is intended to expose simultaneous spatial elevation/path-loss
+  variation while preserving the original per-region node density.
 
 Random ground-to-ground NLOS fading is the default. Add `--no-g2g-fading`
 only for an explicit deterministic G2G sensitivity run.
+
+## Wide-Area Experiment
+
+The final wide-area experiment uses three 9 km by 9 km regions whose adjacent
+centers are separated by 300 km, giving a total span of 600 km. It combines
+intra-region and inter-region flows through the balanced odd/even flow
+schedule. The learning-based methods use the wide-area-only
+`wide_area_common_enu` observation profile with a common 600 km coordinate
+scale.
+
+The generator creates 5001 snapshots from 100 TLE epochs. A fixed
+geometry-stratified split assigns 80 epochs to training, 10 to validation, and
+10 to testing. Five Monte Carlo models are trained with initial packet counts
+`3,3,3,2,2,2`. Checkpoints are selected on the validation split at
+`lambda=100` packets/s/flow and evaluated at the same load over five test
+seeds, producing 500 held-out episodes for the paper CDFs.
+
+See Section 5 of `RUNBOOK.md` for the exact generation, training, checkpoint
+selection, testing, and plotting commands.
 
 ## Model Defaults
 

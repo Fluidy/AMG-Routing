@@ -503,7 +503,12 @@ def add_common_args(parser):
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--num-test", type=int, default=DEFAULT_NUM_TEST)
     parser.add_argument("--lambda-rate", type=float, default=100.0)
-    parser.add_argument("--hello-jitters", type=float, nargs="+", default=[0.0, 1.0, 2.0, 5.0])
+    parser.add_argument(
+        "--hello-jitters",
+        type=float,
+        nargs="+",
+        default=[0.0, 1.0, 2.0, 5.0, 10.0, 100.0, 500.0],
+    )
     parser.add_argument("--jitter-mode", choices=["uniform", "fixed"], default="uniform")
     parser.add_argument("--max-step", type=int, default=2000)
     parser.add_argument("--add-interval-ms", type=float, default=30.0)
