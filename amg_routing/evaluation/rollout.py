@@ -28,6 +28,11 @@ from amg_routing.names import (
     SHORTEST_PATH,
     canonical_algorithm,
 )
+from amg_routing.observation_coordinates import (
+    DEFAULT_WIDE_AREA_COORDINATE_SCALE_KM,
+    LEGACY_COORDINATE_PROFILE,
+    validate_checkpoint_coordinate_profile,
+)
 from amg_routing.snapshots import compute_shortest_paths
 
 
@@ -276,7 +281,14 @@ def make_env(
     geometry_norm_scale=1.0,
     sync_slot_ms=None,
     g2g_fading=DEFAULT_G2G_FADING,
+    min_elevation_deg=None,
+    allow_isl=True,
+    candidate_mode="nearest",
     candidate_order_salt="eval",
+    observation_coordinate_profile=LEGACY_COORDINATE_PROFILE,
+    observation_coordinate_reference_longitude_deg=None,
+    observation_coordinate_reference_latitude_deg=None,
+    observation_coordinate_scale_km=DEFAULT_WIDE_AREA_COORDINATE_SCALE_KM,
 ):
     if g2g_fading is None:
         g2g_fading = DEFAULT_G2G_FADING
@@ -288,7 +300,18 @@ def make_env(
         geometry_norm_scale=geometry_norm_scale,
         sync_slot_ms=sync_slot_ms,
         g2g_fading=g2g_fading,
+        min_elevation_deg=min_elevation_deg,
+        allow_isl=allow_isl,
+        candidate_mode=candidate_mode,
         candidate_order_salt=candidate_order_salt,
+        observation_coordinate_profile=observation_coordinate_profile,
+        observation_coordinate_reference_longitude_deg=(
+            observation_coordinate_reference_longitude_deg
+        ),
+        observation_coordinate_reference_latitude_deg=(
+            observation_coordinate_reference_latitude_deg
+        ),
+        observation_coordinate_scale_km=observation_coordinate_scale_km,
     )
 
 
@@ -301,10 +324,47 @@ def make_env_with_reference_channel(
     geometry_norm_scale=1.0,
     sync_slot_ms=None,
     g2g_fading=None,
+    min_elevation_deg=None,
+    allow_isl=None,
+    candidate_mode=None,
     candidate_order_salt="eval",
+    observation_coordinate_profile=None,
+    observation_coordinate_reference_longitude_deg=None,
+    observation_coordinate_reference_latitude_deg=None,
+    observation_coordinate_scale_km=None,
 ):
     if g2g_fading is None:
         g2g_fading = getattr(reference_env, "g2g_fading", DEFAULT_G2G_FADING)
+    if min_elevation_deg is None:
+        min_elevation_deg = getattr(reference_env, "min_elevation_deg", None)
+    if allow_isl is None:
+        allow_isl = getattr(reference_env, "allow_isl", True)
+    if candidate_mode is None:
+        candidate_mode = getattr(reference_env, "candidate_mode", "nearest")
+    if observation_coordinate_profile is None:
+        observation_coordinate_profile = getattr(
+            reference_env,
+            "observation_coordinate_profile",
+            LEGACY_COORDINATE_PROFILE,
+        )
+    if observation_coordinate_reference_longitude_deg is None:
+        observation_coordinate_reference_longitude_deg = getattr(
+            reference_env,
+            "observation_coordinate_reference_longitude_deg",
+            None,
+        )
+    if observation_coordinate_reference_latitude_deg is None:
+        observation_coordinate_reference_latitude_deg = getattr(
+            reference_env,
+            "observation_coordinate_reference_latitude_deg",
+            None,
+        )
+    if observation_coordinate_scale_km is None:
+        observation_coordinate_scale_km = getattr(
+            reference_env,
+            "observation_coordinate_scale_km",
+            DEFAULT_WIDE_AREA_COORDINATE_SCALE_KM,
+        )
 
     env = make_env(
         snapshot,
@@ -314,7 +374,18 @@ def make_env_with_reference_channel(
         geometry_norm_scale=geometry_norm_scale,
         sync_slot_ms=sync_slot_ms,
         g2g_fading=g2g_fading,
+        min_elevation_deg=min_elevation_deg,
+        allow_isl=allow_isl,
+        candidate_mode=candidate_mode,
         candidate_order_salt=candidate_order_salt,
+        observation_coordinate_profile=observation_coordinate_profile,
+        observation_coordinate_reference_longitude_deg=(
+            observation_coordinate_reference_longitude_deg
+        ),
+        observation_coordinate_reference_latitude_deg=(
+            observation_coordinate_reference_latitude_deg
+        ),
+        observation_coordinate_scale_km=observation_coordinate_scale_km,
     )
     env.distance = np.copy(reference_env.distance)
     env.distance2 = np.copy(reference_env.distance2)
@@ -679,6 +750,29 @@ def load_agents(args, device, action_dim):
             continue
         attr = CHECKPOINT_ATTRS[algorithm]
         checkpoint = getattr(args, attr, DEFAULT_CHECKPOINTS[algorithm])
+        validate_checkpoint_coordinate_profile(
+            checkpoint,
+            getattr(
+                args,
+                "observation_coordinate_profile",
+                LEGACY_COORDINATE_PROFILE,
+            ),
+            reference_longitude_deg=getattr(
+                args,
+                "observation_coordinate_reference_longitude_deg",
+                None,
+            ),
+            reference_latitude_deg=getattr(
+                args,
+                "observation_coordinate_reference_latitude_deg",
+                None,
+            ),
+            scale_km=getattr(
+                args,
+                "observation_coordinate_scale_km",
+                DEFAULT_WIDE_AREA_COORDINATE_SCALE_KM,
+            ),
+        )
         print(f"Loading {algorithm} checkpoint: {checkpoint}", flush=True)
         agents[algorithm] = make_agent(algorithm, device, action_dim)
         agents[algorithm].load(path=checkpoint)

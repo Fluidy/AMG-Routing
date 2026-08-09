@@ -28,6 +28,7 @@ TEST_COMMANDS = {
     "scale-generalization",
     "scale-matched",
     "density",
+    "wide-area",
 }
 
 BLOCKED_FORWARDED_ARGS = {
@@ -348,6 +349,8 @@ def plot_command_for_test(args):
         kind = density_kind_from_args(args.test_args)
         if kind:
             return f"density-{kind}"
+    if command == "wide-area":
+        return "wide-area-cdf"
     return None
 
 

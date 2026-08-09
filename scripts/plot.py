@@ -63,6 +63,15 @@ PLOT_COMMANDS = {
     "scale-matched-test": ("amg_routing.plotting.scale_matched_test", ()),
     "response-lissajous": ("amg_routing.plotting.response_lissajous", ()),
     "paper-ablation": ("amg_routing.plotting.response_ablation", ()),
+    "wide-area-cdf": (
+        "amg_routing.plotting.wide_area_cdf",
+        (
+            (
+                "--results-dir",
+                f"{DEFAULT_RESULTS_ROOT}/test/wide_area_600km_nonsaturated",
+            ),
+        ),
+    ),
 }
 
 DENSITY_PLOT_COMMANDS = {

@@ -22,6 +22,7 @@ from amg_routing.cli_utils import (
     run_module_with_defaults,
 )
 from amg_routing.env_constants import DEFAULT_G2G_FADING
+from amg_routing.generation.wide_area_snapshots import DEFAULT_WIDE_AREA_SNAPSHOT
 from amg_routing.initialization import OUTPUT_INIT_MODES
 from amg_routing.model_config import (
     DEFAULT_ARCHITECTURES,
@@ -29,6 +30,11 @@ from amg_routing.model_config import (
     DEFAULT_TRAINING_ALGORITHMS,
 )
 from amg_routing.names import AMG_RANDOM_ID, DQN_WO_MAC_RANDOM_ID, GAT_NO_PE_WO_MAC_RANDOM_ID
+from amg_routing.observation_coordinates import (
+    DEFAULT_WIDE_AREA_COORDINATE_SCALE_KM,
+    LEGACY_COORDINATE_PROFILE,
+    OBSERVATION_COORDINATE_PROFILES,
+)
 from amg_routing.parallel_defaults import DEFAULT_PARALLELISM
 from amg_routing.paper_defaults import ABLATION_TRAIN_DIR, PAPER_DEFAULT_TRAIN_DIR, scale_train_dir
 from amg_routing.regularization import REGULARIZATION_MODES
@@ -227,6 +233,16 @@ def common_training_env(args: argparse.Namespace) -> dict:
         "AMG_G2G_FADING": "1" if g2g_fading_enabled(args) else "0",
         "AMG_OUTPUT_INIT_STD": args.output_init_std,
         "AMG_SEED": args.seed,
+        "AMG_OBSERVATION_COORDINATE_PROFILE": getattr(
+            args,
+            "observation_coordinate_profile",
+            LEGACY_COORDINATE_PROFILE,
+        ),
+        "AMG_OBSERVATION_COORDINATE_SCALE_KM": getattr(
+            args,
+            "observation_coordinate_scale_km",
+            DEFAULT_WIDE_AREA_COORDINATE_SCALE_KM,
+        ),
     }
 
 
@@ -235,6 +251,8 @@ def default_training_env(args: argparse.Namespace) -> dict:
     env["AMG_OUTPUT_INIT"] = args.output_init
     env["ALGORITHMS"] = " ".join(args.algorithms or DEFAULT_ALGORITHMS)
     put_if_not_none(env, "AMG_INITIAL_PACKET_COUNTS", args.initial_packet_counts)
+    if bool(getattr(args, "balanced_flow", False)):
+        env["AMG_BALANCED_FLOW"] = "1"
     for env_name, value in (
         ("REGULARIZATION", args.regularization),
         ("REGULARIZATION_COEF", args.regularization_coef),
@@ -299,6 +317,69 @@ def main() -> None:
     add_regularization_args(p_default)
     add_output_init_args(p_default)
 
+    p_wide = sub.add_parser(
+        "wide-area",
+        help="Train the public models on the three-domain wide-area bent-pipe scenario.",
+    )
+    p_wide.add_argument("--results-dir", default=f"{DEFAULT_RESULTS_ROOT}/train/wide_area_600km")
+    p_wide.add_argument("--snapshot-path", default=DEFAULT_WIDE_AREA_SNAPSHOT)
+    p_wide.add_argument("--train-split", type=int, default=4000)
+    p_wide.add_argument("--num-monte-carlo", type=int, default=3)
+    p_wide.add_argument("--pre-train", type=int, default=50)
+    p_wide.add_argument("--anneal", type=int, default=200)
+    p_wide.add_argument("--train", type=int, default=600)
+    p_wide.add_argument("--test", type=int, default=50)
+    p_wide.add_argument("--max-step", type=int, default=300)
+    p_wide.add_argument("--parallel-jobs", type=int, default=DEFAULT_PARALLELISM)
+    p_wide.add_argument(
+        "--parallel-backend",
+        choices=("serial", "process"),
+        default="process",
+        help="Parallel backend for wide-area training.",
+    )
+    p_wide.add_argument("--seed", type=int, default=1)
+    p_wide.add_argument("--min-elevation-deg", type=float, default=5.0)
+    p_wide.add_argument("--geometry-norm-scale", type=float, default=67.0)
+    p_wide.add_argument(
+        "--observation-coordinate-profile",
+        choices=OBSERVATION_COORDINATE_PROFILES,
+        default=LEGACY_COORDINATE_PROFILE,
+        help=(
+            "Observation-only coordinate normalization. Existing runs remain "
+            "legacy unless wide_area_common_enu is explicitly selected."
+        ),
+    )
+    p_wide.add_argument(
+        "--observation-coordinate-scale-km",
+        type=float,
+        default=DEFAULT_WIDE_AREA_COORDINATE_SCALE_KM,
+    )
+    p_wide.add_argument(
+        "--initial-packet-counts",
+        default=None,
+        help="Comma/space separated deterministic initial packet counts for the six flows.",
+    )
+    p_wide.add_argument(
+        "--balanced-flow",
+        action="store_true",
+        help=(
+            "Alternate the six balanced domain-pair roles by one-based episode "
+            "parity while preserving the snapshot/TLE protocol."
+        ),
+    )
+    p_wide.add_argument(
+        "--algorithms",
+        nargs="*",
+        default=None,
+        help=f"Algorithms to train. Default: {' '.join(DEFAULT_ALGORITHMS)}.",
+    )
+    add_resume_args(p_wide)
+    add_batch_forward_args(p_wide)
+    add_g2g_fading_args(p_wide)
+    add_architecture_args(p_wide)
+    add_regularization_args(p_wide)
+    add_output_init_args(p_wide)
+
     p_ablation = sub.add_parser("ablation", help="Train 1x AMG ablation model(s).")
     p_ablation.add_argument("--variants", nargs="+", choices=PUBLIC_ABLATION_VARIANTS, default=None,
                             help="Ablation variants to train on a shared paired episode plan.")
@@ -348,6 +429,22 @@ def main() -> None:
         normalize_main_file_path()
         run_module("amg_routing.training.default", env=default_training_env(args))
         print_plot_command("training", args.results_dir, completion="Training completed")
+        return
+
+    if args.command == "wide-area":
+        normalize_main_file_path()
+        env = default_training_env(args)
+        env.update(
+            {
+                "AMG_WIDE_AREA_MODE": "1",
+                "AMG_MIN_ELEVATION_DEG": args.min_elevation_deg,
+                "AMG_ALLOW_ISL": "0",
+                "AMG_CANDIDATE_MODE": "visible_satellites_first",
+                "AMG_GEOMETRY_NORM_SCALE": args.geometry_norm_scale,
+            }
+        )
+        run_module("amg_routing.training.default", env=env)
+        print_plot_command("training", args.results_dir, completion="Wide-area training completed")
         return
 
     if args.command == "ablation":

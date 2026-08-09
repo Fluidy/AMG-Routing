@@ -31,6 +31,11 @@ def main() -> None:
     p_ablation = sub.add_parser("ablation")
     p_ablation.add_argument("--variants", nargs="+", choices=PUBLIC_ABLATION_VARIANTS, default=None)
 
+    sub.add_parser(
+        "wide-area",
+        help="Validate and select wide-area checkpoints on held-out TLE epochs.",
+    )
+
     args, extra = parser.parse_known_args()
 
     if args.command == "unified":
@@ -80,6 +85,16 @@ def main() -> None:
             ("--checkpoint-dir", ABLATION_CHECKPOINT_DIR),
             ("--output-dir", f"{DEFAULT_RESULTS_ROOT}/validation/ablation_1x"),
             ("--force-cpu",),
+        )
+        return
+
+    if args.command == "wide-area":
+        run_module_with_defaults(
+            "amg_routing.validation.wide_area",
+            extra,
+            ("--output-dir", f"{DEFAULT_RESULTS_ROOT}/validation/wide_area_600km_stratified"),
+            ("--train-results-dir", f"{DEFAULT_RESULTS_ROOT}/train/wide_area_600km_stratified"),
+            ("--snapshot-path", "data/snapshots/sagin_wide_area_600km_stratified.npy"),
         )
         return
 

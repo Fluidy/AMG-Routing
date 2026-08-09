@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import json
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -35,6 +36,14 @@ from amg_routing.names import (
     GAT_NO_PE_WO_MAC_RANDOM_ID,
     SHORTEST_PATH,
 )
+from amg_routing.observation_coordinates import (
+    DEFAULT_WIDE_AREA_COORDINATE_SCALE_KM,
+    LEGACY_COORDINATE_PROFILE,
+    WIDE_AREA_COMMON_ENU_COORDINATE_PROFILE,
+    coordinate_profile_metadata,
+    normalize_coordinate_profile,
+    wide_area_reference_from_metadata,
+)
 from amg_routing.paper_defaults import PAPER_DEFAULT_TRAIN_DIR
 from amg_routing.results import write_json
 from amg_routing.seed import set_global_seed
@@ -60,15 +69,19 @@ from amg_routing.training.plans import (
     paired_episode_seed,
     paired_init_seed,
     prepare_reachable_episode_plan,
+    prepare_role_based_reachable_episode_plan,
 )
 from amg_routing.training.shortest_path_episode import run_shortest_path_training_episode
 from amg_routing.training.summary import (
+    COMPLETION_AWARE_TRAINING_METRICS,
+    DEFAULT_TRAINING_METRICS,
     build_model_id_range,
     ensure_training_dirs,
     filter_existing_model_ids,
     save_training_summaries,
 )
 from amg_routing.traffic import parse_initial_packet_counts
+from amg_routing.wide_area_flows import balanced_flow_pools_from_metadata
 
 if FORCE_CPU:
     device = torch.device("cpu")
@@ -85,6 +98,20 @@ VERBOSE_STEPS = env_flag("VERBOSE_STEPS", default=False)
 BATCH_FORWARD = env_flag("BATCH_FORWARD", default=True)
 TRAIN_CANDIDATE_ORDER_SALT = os.getenv("AMG_TRAIN_CANDIDATE_ORDER_SALT", "train")
 DEFAULT_G2G_FADING = env_flag("AMG_G2G_FADING", default=DEFAULT_G2G_FADING_SETTING)
+WIDE_AREA_MODE = env_flag("AMG_WIDE_AREA_MODE", default=False)
+MIN_ELEVATION_DEG = optional_env("AMG_MIN_ELEVATION_DEG", float)
+ALLOW_ISL = env_flag("AMG_ALLOW_ISL", default=True)
+CANDIDATE_MODE = env_str("AMG_CANDIDATE_MODE", "nearest")
+GEOMETRY_NORM_SCALE = env_float("AMG_GEOMETRY_NORM_SCALE", 1.0)
+OBSERVATION_COORDINATE_PROFILE = normalize_coordinate_profile(
+    env_str("AMG_OBSERVATION_COORDINATE_PROFILE", LEGACY_COORDINATE_PROFILE)
+)
+OBSERVATION_COORDINATE_SCALE_KM = env_float(
+    "AMG_OBSERVATION_COORDINATE_SCALE_KM",
+    DEFAULT_WIDE_AREA_COORDINATE_SCALE_KM,
+)
+OBSERVATION_COORDINATE_REFERENCE_LONGITUDE_DEG = None
+OBSERVATION_COORDINATE_REFERENCE_LATITUDE_DEG = None
 PARALLEL_BACKEND = normalize_parallel_backend(os.getenv("PARALLEL_BACKEND", "process"))
 SKIP_EXISTING = env_flag("SKIP_EXISTING", default=False)
 
@@ -113,7 +140,12 @@ end_epsilon = 0.1
 gamma = 1.0
 batch_size = 32
 tau = 0.001
-ensure_training_dirs(results_dir)
+TRAINING_METRICS = (
+    DEFAULT_TRAINING_METRICS + COMPLETION_AWARE_TRAINING_METRICS
+    if WIDE_AREA_MODE
+    else DEFAULT_TRAINING_METRICS
+)
+ensure_training_dirs(results_dir, metrics=TRAINING_METRICS)
 
 selected_algorithms = parse_algorithm_list(os.getenv("ALGORITHMS"), default=DEFAULT_ALGORITHMS)
 unsupported_algorithms = [algorithm for algorithm in selected_algorithms if algorithm not in DEFAULT_ALGORITHMS]
@@ -206,6 +238,42 @@ if not os.path.exists(snapshot_path):
 snapshots = np.load(snapshot_path, allow_pickle=True)
 train_split = env_int("AMG_TRAIN_SPLIT", 4000)
 train_snapshots, _ = np.split(snapshots, [train_split])
+snapshot_metadata = {}
+flow_pools = None
+flow_pools_by_episode_parity = None
+balanced_flow = WIDE_AREA_MODE and env_flag("AMG_BALANCED_FLOW", default=False)
+if WIDE_AREA_MODE:
+    metadata_path = Path(snapshot_path).with_suffix(".json")
+    if not metadata_path.exists():
+        raise FileNotFoundError(f"Missing wide-area snapshot metadata: {metadata_path}")
+    with metadata_path.open("r", encoding="utf-8") as stream:
+        snapshot_metadata = json.load(stream)
+    if (
+        OBSERVATION_COORDINATE_PROFILE
+        == WIDE_AREA_COMMON_ENU_COORDINATE_PROFILE
+    ):
+        (
+            OBSERVATION_COORDINATE_REFERENCE_LONGITUDE_DEG,
+            OBSERVATION_COORDINATE_REFERENCE_LATITUDE_DEG,
+        ) = wide_area_reference_from_metadata(snapshot_metadata)
+    flow_pools = snapshot_metadata.get("flow_pools")
+    if not isinstance(flow_pools, list) or len(flow_pools) != DEFAULT_NUM_FLOWS:
+        raise ValueError(
+            f"Wide-area metadata must define {DEFAULT_NUM_FLOWS} role-specific flow pools"
+        )
+    if balanced_flow:
+        flow_pools_by_episode_parity = balanced_flow_pools_from_metadata(
+            snapshot_metadata
+        )
+        # The fixed list remains the schema-compatible flow-count reference.
+        flow_pools = list(flow_pools_by_episode_parity["odd"])
+elif (
+    OBSERVATION_COORDINATE_PROFILE
+    != LEGACY_COORDINATE_PROFILE
+):
+    raise ValueError(
+        "wide_area_common_enu is restricted to explicit wide-area runs"
+    )
 
 
 def epsilon_for_episode(episode_index):
@@ -257,8 +325,20 @@ def make_env(snapshot, node_types, destination_nodes):
         action_dim,
         list(node_types),
         destination_nodes=destination_nodes,
+        geometry_norm_scale=GEOMETRY_NORM_SCALE,
         g2g_fading=DEFAULT_G2G_FADING,
+        min_elevation_deg=MIN_ELEVATION_DEG,
+        allow_isl=ALLOW_ISL,
+        candidate_mode=CANDIDATE_MODE,
         candidate_order_salt=TRAIN_CANDIDATE_ORDER_SALT,
+        observation_coordinate_profile=OBSERVATION_COORDINATE_PROFILE,
+        observation_coordinate_reference_longitude_deg=(
+            OBSERVATION_COORDINATE_REFERENCE_LONGITUDE_DEG
+        ),
+        observation_coordinate_reference_latitude_deg=(
+            OBSERVATION_COORDINATE_REFERENCE_LATITUDE_DEG
+        ),
+        observation_coordinate_scale_km=OBSERVATION_COORDINATE_SCALE_KM,
     )
 
 
@@ -344,20 +424,42 @@ def run_public_algorithm(agent, logger, env, source_nodes, initial_packet_counts
 
 def train_default_models(mc_index, train_snapshots_arg):
     mc_id = int(mc_index) + 1
-    snapshot_indices, source_nodes_plan, destination_nodes_plan, initial_packet_counts = prepare_reachable_episode_plan(
-        results_dir,
-        mc_id,
-        train_snapshots_arg,
-        global_seed=GLOBAL_SEED,
-        mc_index=mc_index,
-        num_episodes=num_episodes,
-        action_dim=action_dim,
-        g2g_fading=DEFAULT_G2G_FADING,
-        initial_packet_counts=training_initial_packet_counts,
-    )
+    if WIDE_AREA_MODE:
+        snapshot_indices, source_nodes_plan, destination_nodes_plan, initial_packet_counts = (
+            prepare_role_based_reachable_episode_plan(
+                results_dir,
+                mc_id,
+                train_snapshots_arg,
+                flow_pools=flow_pools,
+                flow_pools_by_episode_parity=flow_pools_by_episode_parity,
+                make_env=make_env,
+                global_seed=GLOBAL_SEED,
+                mc_index=mc_index,
+                num_episodes=num_episodes,
+                initial_packet_counts=training_initial_packet_counts,
+            )
+        )
+    else:
+        snapshot_indices, source_nodes_plan, destination_nodes_plan, initial_packet_counts = prepare_reachable_episode_plan(
+            results_dir,
+            mc_id,
+            train_snapshots_arg,
+            global_seed=GLOBAL_SEED,
+            mc_index=mc_index,
+            num_episodes=num_episodes,
+            action_dim=action_dim,
+            g2g_fading=DEFAULT_G2G_FADING,
+            initial_packet_counts=training_initial_packet_counts,
+        )
 
     loggers = {
-        algorithm: Logger(algorithm, results_dir, save_every_num, max_step)
+        algorithm: Logger(
+            algorithm,
+            results_dir,
+            save_every_num,
+            max_step,
+            save_completion_metrics=WIDE_AREA_MODE,
+        )
         for algorithm in selected_algorithms
     }
     agents = {}
@@ -409,7 +511,6 @@ def train_default_models(mc_index, train_snapshots_arg):
                 flush=True,
             )
             tic = time.time()
-
     for algorithm, agent in agents.items():
         agent.save(os.path.join(results_dir, "checkpoints", f"{checkpoint_prefix_for(algorithm)}{mc_id:03d}"))
     for logger in loggers.values():
@@ -421,8 +522,18 @@ def train_default_model_id(model_id):
 
 
 def write_config():
+    coordinate_metadata = coordinate_profile_metadata(
+        OBSERVATION_COORDINATE_PROFILE,
+        reference_longitude_deg=(
+            OBSERVATION_COORDINATE_REFERENCE_LONGITUDE_DEG
+        ),
+        reference_latitude_deg=(
+            OBSERVATION_COORDINATE_REFERENCE_LATITUDE_DEG
+        ),
+        scale_km=OBSERVATION_COORDINATE_SCALE_KM,
+    )
     config = {
-        "experiment": "default",
+        "experiment": "wide_area" if WIDE_AREA_MODE else "default",
         "protocol": "paired_episode_plan_shared_episode_rng",
         "snapshot_path": snapshot_path,
         "train_split": train_split,
@@ -436,6 +547,14 @@ def write_config():
         "initial_packet_counts": [int(x) for x in training_initial_packet_counts],
         "batch_forward": BATCH_FORWARD,
         "g2g_fading": DEFAULT_G2G_FADING,
+        "wide_area_mode": WIDE_AREA_MODE,
+        "min_elevation_deg": MIN_ELEVATION_DEG,
+        "allow_isl": ALLOW_ISL,
+        "candidate_mode": CANDIDATE_MODE,
+        "geometry_norm_scale": GEOMETRY_NORM_SCALE,
+        "flow_pools": flow_pools,
+        "balanced_flow": balanced_flow,
+        "flow_pools_by_episode_parity": flow_pools_by_episode_parity,
         "train_candidate_order_salt": TRAIN_CANDIDATE_ORDER_SALT,
         "eval_candidate_order_salt": "eval",
         "parallel_backend": PARALLEL_BACKEND,
@@ -446,6 +565,7 @@ def write_config():
         "regularization": {algorithm: asdict(REGULARIZATION[algorithm]) for algorithm in REGULARIZATION},
         "output_init": output_init,
         "output_init_std": output_init_std,
+        **coordinate_metadata,
     }
     write_json(Path(results_dir) / "config.json", config)
 
@@ -454,12 +574,17 @@ if __name__ == "__main__":
     run_config = model_id_run_config_from_env(default_total_models=num_monte_carlo)
     write_config()
     print(
-        f"[CONFIG] default_1x public protocol, snapshots={snapshot_path}, train={len(train_snapshots)}, "
+        f"[CONFIG] {'wide_area' if WIDE_AREA_MODE else 'default_1x'} public protocol, "
+        f"snapshots={snapshot_path}, train={len(train_snapshots)}, "
         f"episodes={num_episodes}, algorithms={selected_algorithms}, "
         f"architectures={ARCHITECTURES}, regularization={REGULARIZATION}, "
         f"output_init={output_init}, output_init_std={output_init_std}, "
         f"initial_packet_counts={training_initial_packet_counts.tolist()}, "
+        f"balanced_flow={balanced_flow}, "
         f"g2g_fading={DEFAULT_G2G_FADING}, "
+        f"min_elevation_deg={MIN_ELEVATION_DEG}, allow_isl={ALLOW_ISL}, "
+        f"candidate_mode={CANDIDATE_MODE}, geometry_norm_scale={GEOMETRY_NORM_SCALE}, "
+        f"observation_coordinate_profile={OBSERVATION_COORDINATE_PROFILE}, "
         f"parallel_backend={PARALLEL_BACKEND}, batch_forward={BATCH_FORWARD}, results={results_dir}",
         flush=True,
     )
@@ -479,7 +604,11 @@ if __name__ == "__main__":
         print(f"Skipping completed Monte Carlo model ids: {skipped_ids}", flush=True)
     if not model_ids:
         print("No Monte Carlo jobs selected; refreshing training summaries.", flush=True)
-        save_training_summaries(results_dir, algorithms=selected_algorithms)
+        save_training_summaries(
+            results_dir,
+            algorithms=selected_algorithms,
+            metrics=TRAINING_METRICS,
+        )
         raise SystemExit(0)
 
     run_model_id_jobs(
@@ -490,5 +619,9 @@ if __name__ == "__main__":
         train_serial_model_id=lambda model_id: train_default_models(model_id - 1, train_snapshots),
         worker_module="amg_routing.training.default",
         worker_function="train_default_model_id",
-        after_batch=lambda: save_training_summaries(results_dir, algorithms=selected_algorithms),
+        after_batch=lambda: save_training_summaries(
+            results_dir,
+            algorithms=selected_algorithms,
+            metrics=TRAINING_METRICS,
+        ),
     )

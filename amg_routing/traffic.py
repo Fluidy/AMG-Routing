@@ -85,7 +85,9 @@ def make_poisson_traffic(
     elif initial_mode == "poisson":
         initial_packets = rng.poisson(lam=mean_packets, size=num_flows).astype(np.int32)
         if ensure_initial_packet and initial_packets.sum() == 0:
-            initial_packets[rng.randint(num_flows)] = 1
+            # ``choice`` is shared by NumPy's legacy RandomState, the modern
+            # Generator API, and the module-level ``np.random`` facade.
+            initial_packets[int(rng.choice(num_flows))] = 1
     else:
         raise ValueError(f"Unknown initial_mode: {initial_mode}")
 

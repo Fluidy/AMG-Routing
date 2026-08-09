@@ -10,6 +10,15 @@ from amg_routing.env_features import (
     normalize_matrix_position_group,
     tiled_action_feature_matrix,
 )
+from amg_routing.geometry import satellite_link_allowed_matrix
+from amg_routing.observation_coordinates import (
+    DEFAULT_WIDE_AREA_COORDINATE_SCALE_KM,
+    LEGACY_COORDINATE_PROFILE,
+    WIDE_AREA_COMMON_ENU_COORDINATE_PROFILE,
+    normalize_common_enu_flat_position_group,
+    normalize_common_enu_matrix_position_group,
+    normalize_coordinate_profile,
+)
 from amg_routing.env_constants import (
     AMG_CANDIDATE_LOCAL_FEATURE_OFFSET,
     AMG_CURRENT_LOCAL_FEATURE_OFFSET,
@@ -71,8 +80,15 @@ class SaginRoutingEnv(object):
             geometry_norm_scale=1.0,
             sync_slot_ms=None,
             g2g_fading=DEFAULT_G2G_FADING,
+            min_elevation_deg=None,
+            allow_isl=True,
+            candidate_mode="nearest",
             candidate_order_salt="eval",
             candidate_order_snapshot_key=None,
+            observation_coordinate_profile=LEGACY_COORDINATE_PROFILE,
+            observation_coordinate_reference_longitude_deg=None,
+            observation_coordinate_reference_latitude_deg=None,
+            observation_coordinate_scale_km=DEFAULT_WIDE_AREA_COORDINATE_SCALE_KM,
     ):
         self.node_table = np.copy(snapshot)
         if destination_nodes is None:
@@ -90,8 +106,44 @@ class SaginRoutingEnv(object):
         self.geometry_norm_scale = max(float(geometry_norm_scale), 1e-12)
         self.geometry_lon_span = GEOMETRY_LON_SPAN * self.geometry_norm_scale
         self.geometry_lat_span = GEOMETRY_LAT_SPAN * self.geometry_norm_scale
+        self.observation_coordinate_profile = normalize_coordinate_profile(
+            observation_coordinate_profile
+        )
+        self.observation_coordinate_reference_longitude_deg = (
+            None
+            if observation_coordinate_reference_longitude_deg is None
+            else float(observation_coordinate_reference_longitude_deg)
+        )
+        self.observation_coordinate_reference_latitude_deg = (
+            None
+            if observation_coordinate_reference_latitude_deg is None
+            else float(observation_coordinate_reference_latitude_deg)
+        )
+        self.observation_coordinate_scale_km = float(
+            observation_coordinate_scale_km
+        )
+        if (
+            self.observation_coordinate_profile
+            == WIDE_AREA_COMMON_ENU_COORDINATE_PROFILE
+            and (
+                self.observation_coordinate_reference_longitude_deg is None
+                or self.observation_coordinate_reference_latitude_deg is None
+            )
+        ):
+            raise ValueError(
+                "wide_area_common_enu requires the common reference longitude "
+                "and latitude"
+            )
         self.sync_slot_ms = None if sync_slot_ms is None or float(sync_slot_ms) <= 0 else float(sync_slot_ms)
         self.g2g_fading = bool(g2g_fading)
+        self.min_elevation_deg = None if min_elevation_deg is None else float(min_elevation_deg)
+        self.allow_isl = bool(allow_isl)
+        self.candidate_mode = str(candidate_mode).strip().lower()
+        if self.candidate_mode not in ("nearest", "visible_satellites_first"):
+            raise ValueError(
+                "candidate_mode must be 'nearest' or 'visible_satellites_first', "
+                f"got {candidate_mode!r}"
+            )
         self._candidate_order_salt_key = self._stable_string_key(candidate_order_salt)
         self._candidate_order_snapshot_key = (
             self._snapshot_order_key(self.node_table)
@@ -103,6 +155,7 @@ class SaginRoutingEnv(object):
         ]
         self._next_packet_id = 0
         self.selected_packet_id = EMPTY_QUEUE_VALUE
+        self.reset_completion_metric_state()
         self.reset_routing_event_state()
 
         lon = self.node_table[:, NODE_LON_COL].astype(np.float64)
@@ -117,6 +170,8 @@ class SaginRoutingEnv(object):
                 self.node_types,
                 self.packet_size,
                 g2g_fading=self.g2g_fading,
+                min_elevation_deg=self.min_elevation_deg,
+                allow_isl=self.allow_isl,
             )
         else:
             self.distance = np.array(precomputed_topology["distance"], dtype=np.float32, copy=True)
@@ -175,6 +230,7 @@ class SaginRoutingEnv(object):
         packet_count = int(packet_count)
         packet_ids = np.arange(self._next_packet_id, self._next_packet_id + packet_count, dtype=np.int64)
         self._next_packet_id += packet_count
+        self.admitted_packet_ids.update(int(packet_id) for packet_id in packet_ids)
         return packet_ids
 
     def _append_packet_id(self, node_idx, packet_id):
@@ -235,7 +291,28 @@ class SaginRoutingEnv(object):
             return result.copy()
 
         distances = self.distance[candidate_nodes, destination_node]
-        if len(candidate_nodes) <= self.action_dim:
+        if (
+            self.candidate_mode == "visible_satellites_first"
+            and int(self.node_types[current_node]) != 2
+        ):
+            candidate_types = np.asarray(self.node_types, dtype=np.int32)[candidate_nodes]
+            satellite_nodes = candidate_nodes[candidate_types == 2]
+            terrestrial_nodes = candidate_nodes[candidate_types != 2]
+
+            if len(satellite_nodes) > self.action_dim:
+                satellite_distances = self.distance[satellite_nodes, destination_node]
+                satellite_nodes = satellite_nodes[np.argsort(satellite_distances)[: self.action_dim]]
+            remaining = self.action_dim - len(satellite_nodes)
+            if remaining > 0 and len(terrestrial_nodes) > 0:
+                terrestrial_distances = self.distance[terrestrial_nodes, destination_node]
+                terrestrial_nodes = terrestrial_nodes[np.argsort(terrestrial_distances)[:remaining]]
+            else:
+                terrestrial_nodes = np.empty(0, dtype=np.int32)
+
+            selected = np.concatenate((satellite_nodes, terrestrial_nodes)).astype(np.int32, copy=False)
+            selected_distances = self.distance[selected, destination_node]
+            result = selected[np.argsort(selected_distances)].astype(np.int32, copy=True)
+        elif len(candidate_nodes) <= self.action_dim:
             result = candidate_nodes[np.argsort(distances)].astype(np.int32, copy=True)
         else:
             top_candidate_indices = np.argpartition(distances, self.action_dim - 1)[:self.action_dim]
@@ -555,6 +632,24 @@ class SaginRoutingEnv(object):
 
     def _forward_selected_packet_to_next_hop(self):
         self.selected_packet_id = self.head_packet_id(self.selected_current_node)
+        current_type = int(self.node_types[int(self.selected_current_node)])
+        next_type = int(self.node_types[int(self.selected_next_hop)])
+        self.successful_transition_count += 1
+        if current_type == 2 and next_type == 2:
+            self.isl_transition_count += 1
+            self.satellite_transition_counts_by_node[int(self.selected_current_node)] += 1
+            self.satellite_transition_counts_by_node[int(self.selected_next_hop)] += 1
+            self.satellite_packet_ids.add(int(self.selected_packet_id))
+        elif current_type == 2:
+            self.satellite_downlink_count += 1
+            self.satellite_transition_counts_by_node[int(self.selected_current_node)] += 1
+            self.satellite_packet_ids.add(int(self.selected_packet_id))
+        elif next_type == 2:
+            self.satellite_uplink_count += 1
+            self.satellite_transition_counts_by_node[int(self.selected_next_hop)] += 1
+            self.satellite_packet_ids.add(int(self.selected_packet_id))
+        else:
+            self.terrestrial_transition_count += 1
         self.node_table[self.selected_next_hop, NODE_PACKET_COUNT_COL] = (
             self.node_table[self.selected_next_hop, NODE_PACKET_COUNT_COL] + 1
         )
@@ -686,6 +781,13 @@ class SaginRoutingEnv(object):
         self.elapsed_time_history = []
         self.event_order = []
         self.backoff_delay_store = []
+        self.successful_transition_count = 0
+        self.terrestrial_transition_count = 0
+        self.satellite_uplink_count = 0
+        self.satellite_downlink_count = 0
+        self.isl_transition_count = 0
+        self.satellite_transition_counts_by_node = np.zeros(self.num_nodes, dtype=np.int64)
+        self.satellite_packet_ids = set()
         self.selected_current_node = None
         self.selected_next_hop = None
         self.selected_packet_id = EMPTY_QUEUE_VALUE
@@ -694,13 +796,90 @@ class SaginRoutingEnv(object):
         self.current_queue_delay = 0
         self.sync_wait_by_node = {}
 
+    def reset_completion_metric_state(self):
+        """Reset report-only unique-packet accounting for one episode."""
+        self._next_packet_id = 0
+        self.admitted_packet_ids = set()
+        self.delivered_packet_ids = set()
+        self.delivered_packet_delay_by_id = {}
+
+    def completion_metrics(self):
+        admitted_count = int(len(self.admitted_packet_ids))
+        delivered_count = int(len(self.delivered_packet_ids))
+        unfinished_count = max(0, admitted_count - delivered_count)
+        delivered_delay_sum = float(
+            sum(self.delivered_packet_delay_by_id.values())
+        )
+        completion_rate = (
+            float(delivered_count) / float(admitted_count)
+            if admitted_count > 0
+            else float("nan")
+        )
+        completed_packet_delay_ms = (
+            delivered_delay_sum / float(delivered_count)
+            if delivered_count > 0
+            else float("nan")
+        )
+        deadline_capped_delay_ms = (
+            (
+                delivered_delay_sum
+                + float(unfinished_count) * float(MAX_PACKET_E2E_DELAY)
+            )
+            / float(admitted_count)
+            if admitted_count > 0
+            else float("nan")
+        )
+        return {
+            "admitted_count": admitted_count,
+            "delivered_count": delivered_count,
+            "unfinished_count": unfinished_count,
+            "completion_rate": completion_rate,
+            "completed_packet_delay_ms": completed_packet_delay_ms,
+            "deadline_capped_delay_ms": deadline_capped_delay_ms,
+        }
+
     def reset_backoff_retry_counter(self):
         self.backoff_retry_count = 0
+
+    def routing_usage(self):
+        """Return non-invasive per-episode link-use counters for evaluation."""
+        satellite_transitions = (
+            int(self.satellite_uplink_count)
+            + int(self.satellite_downlink_count)
+            + int(self.isl_transition_count)
+        )
+        total = int(self.successful_transition_count)
+        usage = {
+            "successful_transitions": total,
+            "terrestrial_transitions": int(self.terrestrial_transition_count),
+            "satellite_transitions": satellite_transitions,
+            "satellite_uplinks": int(self.satellite_uplink_count),
+            "satellite_downlinks": int(self.satellite_downlink_count),
+            "isl_transitions": int(self.isl_transition_count),
+            "unique_packets_using_satellite": int(len(self.satellite_packet_ids)),
+            "satellite_transition_fraction": (
+                float(satellite_transitions) / float(total) if total > 0 else 0.0
+            ),
+        }
+        satellite_nodes = np.flatnonzero(np.asarray(self.node_types, dtype=np.int32) == 2)
+        satellite_touch_count = int(
+            np.sum(self.satellite_transition_counts_by_node[satellite_nodes])
+        )
+        for satellite_ordinal, satellite_node in enumerate(satellite_nodes):
+            count = int(self.satellite_transition_counts_by_node[int(satellite_node)])
+            usage[f"satellite_{satellite_ordinal}_transitions"] = count
+            usage[f"satellite_{satellite_ordinal}_share"] = (
+                float(count) / float(satellite_touch_count)
+                if satellite_touch_count > 0
+                else 0.0
+            )
+        return usage
 
     def reset_nonempty_packet_sources(self, source_nodes, initial_packet_counts):
         source_nodes = np.asarray(source_nodes, dtype=np.int32)
         initial_packet_counts = np.asarray(initial_packet_counts, dtype=np.int32)
 
+        self.reset_completion_metric_state()
         for node_idx in range(self.num_nodes):
             self._clear_node_packet_state(node_idx)
 
@@ -732,6 +911,7 @@ class SaginRoutingEnv(object):
         self.macro_action_indices = np.delete(self.macro_action_indices, [packet_idx])
 
     def reset(self, source_nodes, initial_packet_counts):
+        self.reset_completion_metric_state()
         for node_idx in range(self.num_nodes):
             self._clear_node_packet_state(node_idx)
         for flow_idx in range(len(source_nodes)):
@@ -797,6 +977,12 @@ class SaginRoutingEnv(object):
 
         tail_packet_dropped = self._drop_tail_packet_if_needed()
         selected_packet_delivered = self._complete_selected_packet_if_delivered(tail_packet_dropped)
+        if selected_packet_delivered:
+            packet_id = int(self.selected_packet_id)
+            self.delivered_packet_ids.add(packet_id)
+            self.delivered_packet_delay_by_id[packet_id] = float(
+                completed_packet_e2e_delay
+            )
         if not selected_packet_delivered:
             completed_packet_e2e_delay = 0
 
@@ -829,6 +1015,50 @@ class SaginRoutingEnv(object):
             raise ValueError(f"Unknown candidate_order: {candidate_order}")
         return current_node, destination_node, candidate_nodes
 
+    def _normalize_flat_position_group(self, feature_vector, base_idx):
+        if self.observation_coordinate_profile == LEGACY_COORDINATE_PROFILE:
+            # Keep this exact call path for bitwise compatibility.
+            normalize_flat_position_group(
+                feature_vector,
+                base_idx,
+                self.geometry_lon_span,
+                self.geometry_lat_span,
+            )
+            return
+        normalize_common_enu_flat_position_group(
+            feature_vector,
+            base_idx,
+            reference_longitude_deg=(
+                self.observation_coordinate_reference_longitude_deg
+            ),
+            reference_latitude_deg=(
+                self.observation_coordinate_reference_latitude_deg
+            ),
+            scale_km=self.observation_coordinate_scale_km,
+        )
+
+    def _normalize_matrix_position_group(self, feature_matrix, base_idx):
+        if self.observation_coordinate_profile == LEGACY_COORDINATE_PROFILE:
+            # Keep this exact call path for bitwise compatibility.
+            normalize_matrix_position_group(
+                feature_matrix,
+                base_idx,
+                self.geometry_lon_span,
+                self.geometry_lat_span,
+            )
+            return
+        normalize_common_enu_matrix_position_group(
+            feature_matrix,
+            base_idx,
+            reference_longitude_deg=(
+                self.observation_coordinate_reference_longitude_deg
+            ),
+            reference_latitude_deg=(
+                self.observation_coordinate_reference_latitude_deg
+            ),
+            scale_km=self.observation_coordinate_scale_km,
+        )
+
     def _build_dqn_wo_mac_macro_observation(self, current_node, destination_node, candidate_nodes):
         current_node_features = self.node_table[current_node, NODE_POSITION_PACKET_COUNT_COLS].astype(np.float32)
         destination_features = self.node_table[destination_node, NODE_POSITION_COLS].astype(np.float32)
@@ -845,17 +1075,13 @@ class SaginRoutingEnv(object):
             dqn_destination_position_offset,
             POSITION_PACKET_COUNT_FEATURE_WIDTH,
         ):
-            normalize_flat_position_group(
+            self._normalize_flat_position_group(
                 macro_observation,
                 feature_offset,
-                self.geometry_lon_span,
-                self.geometry_lat_span,
             )
-        normalize_flat_position_group(
+        self._normalize_flat_position_group(
             macro_observation,
             dqn_destination_position_offset,
-            self.geometry_lon_span,
-            self.geometry_lat_span,
         )
         return macro_observation
 
@@ -873,11 +1099,9 @@ class SaginRoutingEnv(object):
             destination_features.reshape(1, -1),
             candidate_features,
         ))
-        normalize_matrix_position_group(
+        self._normalize_matrix_position_group(
             macro_observation,
             NODE_LON_COL,
-            self.geometry_lon_span,
-            self.geometry_lat_span,
         )
         return macro_observation
 
@@ -895,11 +1119,9 @@ class SaginRoutingEnv(object):
             destination_features.reshape(1, -1),
             candidate_features,
         ))
-        normalize_matrix_position_group(
+        self._normalize_matrix_position_group(
             macro_observation,
             NODE_LON_COL,
-            self.geometry_lon_span,
-            self.geometry_lat_span,
         )
         return macro_observation
 
@@ -924,11 +1146,9 @@ class SaginRoutingEnv(object):
             AMG_CURRENT_LOCAL_FEATURE_OFFSET,
             AMG_DESTINATION_POSITION_FEATURE_OFFSET,
         ):
-            normalize_matrix_position_group(
+            self._normalize_matrix_position_group(
                 macro_observation,
                 feature_offset,
-                self.geometry_lon_span,
-                self.geometry_lat_span,
             )
         return np.array(macro_observation)
 
@@ -954,11 +1174,9 @@ class SaginRoutingEnv(object):
             AMG_TOPOLOGY_ONLY_CURRENT_POSITION_OFFSET,
             AMG_TOPOLOGY_ONLY_DESTINATION_POSITION_OFFSET,
         ):
-            normalize_matrix_position_group(
+            self._normalize_matrix_position_group(
                 macro_observation,
                 feature_offset,
-                self.geometry_lon_span,
-                self.geometry_lat_span,
             )
         return macro_observation
 
@@ -984,11 +1202,9 @@ class SaginRoutingEnv(object):
             AMG_WO_MAC_CURRENT_POSITION_PACKET_COUNT_OFFSET,
             AMG_WO_MAC_DESTINATION_POSITION_OFFSET,
         ):
-            normalize_matrix_position_group(
+            self._normalize_matrix_position_group(
                 macro_observation,
                 feature_offset,
-                self.geometry_lon_span,
-                self.geometry_lat_span,
             )
         return macro_observation
 
@@ -1138,11 +1354,23 @@ class SaginRoutingEnv(object):
         return backoff_delay * BACKOFF_DELAY_SCALE
 
     def _compute_link_delay(self, node_types):
+        lon = self.node_table[:, NODE_LON_COL].astype(np.float64)
+        lat = self.node_table[:, NODE_LAT_COL].astype(np.float64)
+        alt = self.node_table[:, NODE_ALT_COL].astype(np.float64)
+        satellite_link_allowed = satellite_link_allowed_matrix(
+            lon,
+            lat,
+            alt,
+            node_types,
+            min_elevation_deg=self.min_elevation_deg,
+            allow_isl=self.allow_isl,
+        )
         link_delay, adjacent = compute_link_delay_matrix(
             self.distance,
             node_types,
             self.packet_size,
             g2g_fading=self.g2g_fading,
+            satellite_link_allowed=satellite_link_allowed,
         )
         self.adjacent = adjacent
         self.link_delay = link_delay
