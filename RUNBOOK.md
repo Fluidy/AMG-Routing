@@ -284,7 +284,7 @@ The selector uses the risk-aware unified policy by default. Among complete
 Among checkpoints within `best_unified_score * (1 + --score-tolerance)`, choose
 the checkpoint with the highest worst-case tail throughput
 (`worst_throughput_cvar05`, falling back to p05/mean when unavailable). The
-default `--score-tolerance 0.003` keeps checkpoints within 0.3% of the
+default `--score-tolerance 0.03` keeps checkpoints within 3% of the
 best unified score. If no complete checkpoint satisfies the loss constraint, it
 falls back to all complete `status=ok` checkpoints and records the fallback in
 the selected checkpoint JSON.
@@ -295,7 +295,8 @@ python scripts/validate.py unified `
   --output-dir results\validation\unified `
   --algorithms DQN_wo_MAC_randomID AMG_randomID GAT_noPE_wo_MAC_randomID `
   --max-model-id 50 `
-  --num-val 100
+  --num-val 100 `
+  --score-tolerance 0.03
 ```
 
 Default-CDF tests can load the selected public checkpoints directly from the
@@ -339,11 +340,16 @@ Hello-packet jitter sweep:
 python scripts/test.py hello-jitter `
   --results-dir results\test\hello_jitter `
   --selected-checkpoints results\validation\unified\selected_checkpoints_unified.json `
+  --hello-jitters 0 1 2 5 10 100 500 `
   --algorithms ShortestPath DQN_wo_MAC_randomID GAT_noPE_wo_MAC_randomID AMG_randomID
 
 python scripts/plot.py hello-jitter `
   --results-dir results\test\hello_jitter
 ```
+
+The jitter bound is the upper bound of the independent uniform delay applied
+to neighbor fields carried by Hello packets before each routing decision. The
+paper sweep uses `0, 1, 2, 5, 10, 100, 500` ms.
 
 ## 5. Run the Wide-Area Experiment
 

@@ -18,6 +18,7 @@ from amg_routing.generation.wide_area_snapshots import (
     stratified_tle_epoch_split,
 )
 from amg_routing.geometry import elevation_angle_deg, free_space_path_loss_db
+from amg_routing.validation.unified import DEFAULT_SCORE_TOLERANCE
 from amg_routing.validation.wide_area import parse_args as parse_validation_args
 from amg_routing.wide_area_flows import (
     BALANCED_FLOW_ROLES,
@@ -27,6 +28,9 @@ from amg_routing.wide_area_flows import (
 
 
 class ValidationSelectionDefaultTests(unittest.TestCase):
+    def test_unified_validation_uses_three_percent_score_tolerance(self):
+        self.assertEqual(DEFAULT_SCORE_TOLERANCE, 0.03)
+
     def test_wide_area_validation_uses_three_percent_score_tolerance(self):
         args = parse_validation_args(["--model-ids", "1"])
         self.assertEqual(args.score_tolerance, 0.03)

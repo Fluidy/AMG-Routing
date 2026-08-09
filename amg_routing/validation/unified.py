@@ -29,7 +29,7 @@ from amg_routing.validation.checkpoint_outputs import (
     write_selected_checkpoints_csv,
 )
 
-DEFAULT_SCORE_TOLERANCE = 0.003
+DEFAULT_SCORE_TOLERANCE = 0.03
 UNIFIED_SELECTION_RULE_KEY = "risk_aware_score_tolerance_then_max_worst_throughput_cvar05"
 SCENARIO_VALIDATIONS = [
     ("lambda50", 50.0, 4),
@@ -645,7 +645,7 @@ def parse_args():
         default=DEFAULT_SCORE_TOLERANCE,
         help=(
             "Risk-aware selection tolerance around the best unified_score. "
-            "Default 0.003 keeps checkpoints within 0.3%% of the best score."
+            "Default 0.03 keeps checkpoints within 3%% of the best score."
         ),
     )
     parser.add_argument("--delay-score-weight", type=float, default=0.5)
